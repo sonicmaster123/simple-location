@@ -129,6 +129,41 @@ app.get('/api/locations/latest', async (req, res) => {
   }
 });
 
+app.get('/api/locations/today', async (req, res) => {
+  try {
+    const [rows] = await db.execute(
+      `SELECT * FROM locations 
+       WHERE DATE(created_at) = CURDATE() 
+       ORDER BY created_at ASC`
+    );
+
+    const uniqueTrack = [];
+    for (const row of rows) {
+      const lastPoint = uniqueTrack[uniqueTrack.length - 1];
+      
+      if (!lastPoint || 
+          parseFloat(row.latitude) !== parseFloat(lastPoint.latitude) || 
+          parseFloat(row.longitude) !== parseFloat(lastPoint.longitude)) {
+        uniqueTrack.push(row);
+      }
+    }
+
+    res.json({
+      success: true,
+      data: uniqueTrack,
+      totalRecords: rows.length,
+      uniquePoints: uniqueTrack.length
+    });
+  } catch (error) {
+    console.error('获取今天轨迹失败:', error);
+    res.status(500).json({
+      success: false,
+      message: '获取今天轨迹失败',
+      error: error.message
+    });
+  }
+});
+
 app.get('/', (req, res) => {
   res.json({
     message: 'Simple Location API',

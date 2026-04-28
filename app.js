@@ -4,6 +4,9 @@ let marker;
 let currentTheme = 'light';
 let currentLocation = null;
 let locationIntervalId = null;
+let trackPolyline = null;
+let trackMarkers = [];
+let isTrackVisible = false;
 
 // 默认坐标（北京天安门）
 const DEFAULT_LATITUDE = 39.9042;
@@ -27,6 +30,7 @@ document.addEventListener('DOMContentLoaded', () => {
         getCurrentLocation();
     });
     document.getElementById('theme-toggle').addEventListener('click', toggleTheme);
+    document.getElementById('track-btn').addEventListener('click', toggleTrack);
     
     // 启动定时发送位置（会立即执行一次获取和发送）
     startLocationInterval();
@@ -332,4 +336,151 @@ function startLocationInterval() {
     }, LOCATION_INTERVAL);
     
     console.log(`✅ 定时任务已设置，ID: ${locationIntervalId}`);
+}
+
+// 获取今天的轨迹数据
+async function getTodayTrack() {
+    try {
+        const response = await fetch(`${API_BASE_URL}/api/locations/today`);
+        
+        if (!response.ok) {
+            throw new Error(`HTTP error! status: ${response.status}`);
+        }
+        
+        const result = await response.json();
+        
+        if (result.success) {
+            console.log(`📊 获取今天轨迹成功: 共 ${result.totalRecords} 条记录，去重后 ${result.uniquePoints} 个点`);
+            return result.data;
+        } else {
+            throw new Error(result.message);
+        }
+    } catch (error) {
+        console.error('❌ 获取今天轨迹失败:', error);
+        throw error;
+    }
+}
+
+// 在地图上绘制轨迹
+function drawTrack(trackData) {
+    clearTrack();
+    
+    if (!trackData || trackData.length === 0) {
+        console.log('⚠️ 没有轨迹数据可绘制');
+        return;
+    }
+    
+    const latlngs = trackData.map(point => [
+        parseFloat(point.latitude),
+        parseFloat(point.longitude)
+    ]);
+    
+    trackPolyline = L.polyline(latlngs, {
+        color: '#2196F3',
+        weight: 4,
+        opacity: 0.8,
+        smoothFactor: 1
+    }).addTo(map);
+    
+    const startIcon = L.divIcon({
+        className: 'start-marker',
+        iconSize: [20, 20],
+        iconAnchor: [10, 10]
+    });
+    
+    const endIcon = L.divIcon({
+        className: 'end-marker',
+        iconSize: [20, 20],
+        iconAnchor: [10, 10]
+    });
+    
+    const startPoint = trackData[0];
+    const endPoint = trackData[trackData.length - 1];
+    
+    const startMarker = L.marker([
+        parseFloat(startPoint.latitude),
+        parseFloat(startPoint.longitude)
+    ], { icon: startIcon }).addTo(map);
+    
+    startMarker.bindPopup(`<strong>起点</strong><br>时间: ${formatTime(startPoint.created_at)}<br>${startPoint.address || '未知地址'}`);
+    trackMarkers.push(startMarker);
+    
+    if (trackData.length > 1) {
+        const endMarker = L.marker([
+            parseFloat(endPoint.latitude),
+            parseFloat(endPoint.longitude)
+        ], { icon: endIcon }).addTo(map);
+        
+        endMarker.bindPopup(`<strong>终点</strong><br>时间: ${formatTime(endPoint.created_at)}<br>${endPoint.address || '未知地址'}`);
+        trackMarkers.push(endMarker);
+    }
+    
+    map.fitBounds(trackPolyline.getBounds(), {
+        padding: [50, 50]
+    });
+    
+    isTrackVisible = true;
+    console.log('✅ 轨迹绘制完成');
+}
+
+// 清除轨迹
+function clearTrack() {
+    if (trackPolyline) {
+        map.removeLayer(trackPolyline);
+        trackPolyline = null;
+    }
+    
+    trackMarkers.forEach(marker => {
+        map.removeLayer(marker);
+    });
+    trackMarkers = [];
+    
+    isTrackVisible = false;
+    console.log('✅ 轨迹已清除');
+}
+
+// 切换轨迹显示
+async function toggleTrack() {
+    const trackBtn = document.getElementById('track-btn');
+    
+    if (isTrackVisible) {
+        clearTrack();
+        trackBtn.textContent = '显示今天轨迹';
+    } else {
+        try {
+            trackBtn.textContent = '正在加载轨迹...';
+            trackBtn.disabled = true;
+            
+            const trackData = await getTodayTrack();
+            
+            if (trackData.length === 0) {
+                alert('今天还没有轨迹数据');
+                trackBtn.textContent = '显示今天轨迹';
+                trackBtn.disabled = false;
+                return;
+            }
+            
+            drawTrack(trackData);
+            trackBtn.textContent = '隐藏轨迹';
+            trackBtn.disabled = false;
+        } catch (error) {
+            console.error('切换轨迹显示失败:', error);
+            alert('加载轨迹失败，请稍后重试');
+            trackBtn.textContent = '显示今天轨迹';
+            trackBtn.disabled = false;
+        }
+    }
+}
+
+// 格式化时间
+function formatTime(timestamp) {
+    const date = new Date(timestamp);
+    return date.toLocaleString('zh-CN', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
+    });
 }
