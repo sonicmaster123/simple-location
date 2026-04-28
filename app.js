@@ -3,6 +3,11 @@ let map;
 let marker;
 let currentTheme = 'light';
 
+// 默认坐标（北京天安门）
+const DEFAULT_LATITUDE = 39.9042;
+const DEFAULT_LONGITUDE = 116.4074;
+const DEFAULT_LOCATION_NAME = '北京天安门';
+
 // 初始化函数
 document.addEventListener('DOMContentLoaded', () => {
     initMap();
@@ -74,6 +79,21 @@ function applyTheme(theme) {
     }
 }
 
+// 设置默认位置
+function setDefaultLocation() {
+    const addressElement = document.getElementById('address');
+    const coordinatesElement = document.getElementById('coordinates');
+    
+    // 更新坐标显示为默认位置
+    coordinatesElement.textContent = `纬度: ${DEFAULT_LATITUDE.toFixed(6)}, 经度: ${DEFAULT_LONGITUDE.toFixed(6)}`;
+    
+    // 更新地图到默认位置
+    updateMap(DEFAULT_LATITUDE, DEFAULT_LONGITUDE);
+    
+    // 显示默认位置地址
+    addressElement.textContent = `${DEFAULT_LOCATION_NAME}（默认位置）`;
+}
+
 // 获取当前位置
 function getCurrentLocation() {
     const addressElement = document.getElementById('address');
@@ -86,8 +106,9 @@ function getCurrentLocation() {
     
     // 检查浏览器是否支持地理定位
     if (!navigator.geolocation) {
-        addressElement.textContent = '您的浏览器不支持地理定位';
-        coordinatesElement.textContent = '无法获取坐标';
+        addressElement.textContent = '您的浏览器不支持地理定位，已切换到默认位置';
+        coordinatesElement.textContent = `纬度: ${DEFAULT_LATITUDE.toFixed(6)}, 经度: ${DEFAULT_LONGITUDE.toFixed(6)}`;
+        setDefaultLocation();
         refreshBtn.textContent = '刷新定位';
         refreshBtn.disabled = false;
         return;
@@ -113,22 +134,27 @@ function getCurrentLocation() {
             refreshBtn.disabled = false;
         },
         (error) => {
-            let errorMessage = '获取位置时出错';
+            let errorMessage = '自动定位失败，已切换到默认位置';
             
             switch (error.code) {
                 case error.PERMISSION_DENIED:
-                    errorMessage = '用户拒绝了位置权限请求';
+                    errorMessage = '您拒绝了位置权限请求，已切换到默认位置';
                     break;
                 case error.POSITION_UNAVAILABLE:
-                    errorMessage = '位置信息不可用';
+                    errorMessage = '位置信息不可用，已切换到默认位置';
                     break;
                 case error.TIMEOUT:
-                    errorMessage = '获取位置超时';
+                    errorMessage = '定位超时，请检查网络或手动点击重试，已切换到默认位置';
                     break;
             }
             
+            // 显示友好的错误提示
             addressElement.textContent = errorMessage;
-            coordinatesElement.textContent = '无法获取坐标';
+            
+            // 使用默认位置，确保页面不阻塞
+            setDefaultLocation();
+            
+            // 恢复按钮状态，允许用户重试
             refreshBtn.textContent = '刷新定位';
             refreshBtn.disabled = false;
             
