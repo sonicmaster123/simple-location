@@ -394,33 +394,40 @@ function drawTrack(trackData) {
         iconAnchor: [10, 10]
     });
     
-    const startPoint = trackData[0];
-    const endPoint = trackData[trackData.length - 1];
+    const waypointIcon = L.divIcon({
+        className: 'waypoint-marker',
+        iconSize: [14, 14],
+        iconAnchor: [7, 7]
+    });
     
-    const startMarker = L.marker([
-        parseFloat(startPoint.latitude),
-        parseFloat(startPoint.longitude)
-    ], { icon: startIcon }).addTo(map);
-    
-    startMarker.bindPopup(`<strong>起点</strong><br>时间: ${formatTime(startPoint.created_at)}<br>${startPoint.address || '未知地址'}`);
-    trackMarkers.push(startMarker);
-    
-    if (trackData.length > 1) {
-        const endMarker = L.marker([
-            parseFloat(endPoint.latitude),
-            parseFloat(endPoint.longitude)
-        ], { icon: endIcon }).addTo(map);
+    trackData.forEach((point, index) => {
+        const lat = parseFloat(point.latitude);
+        const lng = parseFloat(point.longitude);
         
-        endMarker.bindPopup(`<strong>终点</strong><br>时间: ${formatTime(endPoint.created_at)}<br>${endPoint.address || '未知地址'}`);
-        trackMarkers.push(endMarker);
-    }
+        let marker, icon, label;
+        
+        if (index === 0) {
+            icon = startIcon;
+            label = '起点';
+        } else if (index === trackData.length - 1) {
+            icon = endIcon;
+            label = '终点';
+        } else {
+            icon = waypointIcon;
+            label = `途经点 ${index}`;
+        }
+        
+        marker = L.marker([lat, lng], { icon: icon }).addTo(map);
+        marker.bindPopup(`<strong>${label}</strong><br>时间: ${formatTime(point.created_at)}<br>${point.address || '未知地址'}`);
+        trackMarkers.push(marker);
+    });
     
     map.fitBounds(trackPolyline.getBounds(), {
         padding: [50, 50]
     });
     
     isTrackVisible = true;
-    console.log('✅ 轨迹绘制完成');
+    console.log(`✅ 轨迹绘制完成，共 ${trackData.length} 个标记点`);
 }
 
 // 清除轨迹
