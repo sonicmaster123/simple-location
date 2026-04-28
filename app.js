@@ -7,6 +7,8 @@ let locationIntervalId = null;
 let trackPolyline = null;
 let trackMarkers = [];
 let isTrackVisible = false;
+let isPageVisible = true;
+let db = null;
 
 // 默认坐标（北京天安门）
 const DEFAULT_LATITUDE = 39.9042;
@@ -16,10 +18,17 @@ const DEFAULT_LOCATION_NAME = '北京天安门';
 // 后端 API 配置
 const API_BASE_URL = 'http://localhost:3000';
 const LOCATION_INTERVAL = 60000;
+const BACKGROUND_INTERVAL = 300000;
 
 // 初始化函数
 document.addEventListener('DOMContentLoaded', () => {
     console.log('📱 页面加载完成，开始初始化...');
+    
+    // 初始化 IndexedDB
+    initIndexedDB();
+    
+    // 初始化页面可见性监听
+    initPageVisibility();
     
     initMap();
     initTheme();
@@ -38,15 +47,83 @@ document.addEventListener('DOMContentLoaded', () => {
     console.log('✅ 初始化完成');
 });
 
+// 初始化 IndexedDB
+function initIndexedDB() {
+    return new Promise((resolve, reject) => {
+        const request = indexedDB.open('SimpleLocationDB', 1);
+        
+        request.onerror = () => {
+            console.error('❌ IndexedDB 打开失败');
+            reject(request.error);
+        };
+        
+        request.onsuccess = (event) => {
+            db = event.target.result;
+            console.log('✅ IndexedDB 初始化成功');
+            resolve(db);
+        };
+        
+        request.onupgradeneeded = (event) => {
+            const database = event.target.result;
+            
+            if (!database.objectStoreNames.contains('pendingLocations')) {
+                const store = database.createObjectStore('pendingLocations', { 
+                    keyPath: 'id', 
+                    autoIncrement: true 
+                });
+                store.createIndex('timestamp', 'timestamp', { unique: false });
+                console.log('✅ pendingLocations 表创建成功');
+            }
+        };
+    });
+}
+
+// 初始化页面可见性监听
+function initPageVisibility() {
+    document.addEventListener('visibilitychange', () => {
+        isPageVisible = !document.hidden;
+        console.log(`👁️ 页面可见性变化: ${isPageVisible ? '可见' : '不可见'}`);
+        
+        // 页面可见时，立即同步待发送的位置数据
+        if (isPageVisible) {
+            syncPendingLocations();
+        }
+        
+        // 调整上报间隔
+        if (locationIntervalId) {
+            console.log('🔄 页面可见性变化，调整上报间隔...');
+            runLocationInterval();
+        }
+    });
+}
+
+// 地图配置
+const MAP_CONFIG = {
+    maxZoom: 18,
+    minZoom: 1,
+    worldCopyJump: false,
+    maxBounds: [
+        [-90, -180],
+        [90, 180]
+    ],
+    defaultZoom: 15
+};
+
 // 初始化地图
 function initMap() {
     // 默认使用北京坐标，直到获取到用户位置
-    map = L.map('map').setView([39.9042, 116.4074], 13);
+    map = L.map('map', {
+        maxZoom: MAP_CONFIG.maxZoom,
+        minZoom: MAP_CONFIG.minZoom,
+        worldCopyJump: MAP_CONFIG.worldCopyJump,
+        maxBounds: MAP_CONFIG.maxBounds
+    }).setView([39.9042, 116.4074], 13);
     
     // 添加地图图层
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-        maxZoom: 19
+        maxZoom: MAP_CONFIG.maxZoom,
+        minZoom: MAP_CONFIG.minZoom
     }).addTo(map);
     
     // 自定义蓝色标记图标
@@ -223,8 +300,11 @@ function updateMap(latitude, longitude) {
     // 创建新的坐标点
     const newPosition = [latitude, longitude];
     
+    // 使用配置的默认缩放级别，并确保在范围内
+    const zoom = Math.min(Math.max(MAP_CONFIG.defaultZoom, MAP_CONFIG.minZoom), MAP_CONFIG.maxZoom);
+    
     // 设置地图中心
-    map.setView(newPosition, 15);
+    map.setView(newPosition, zoom);
     
     // 更新标记位置
     marker.setLatLng(newPosition);
@@ -270,33 +350,169 @@ function reverseGeocode(latitude, longitude) {
     });
 }
 
-// 发送位置信息到后端服务器
-async function sendLocationToServer(latitude, longitude, address) {
+// 保存待同步的位置数据到 IndexedDB
+async function savePendingLocation(latitude, longitude, address) {
+    return new Promise((resolve, reject) => {
+        if (!db) {
+            console.error('❌ IndexedDB 未初始化');
+            reject(new Error('IndexedDB 未初始化'));
+            return;
+        }
+        
+        const transaction = db.transaction(['pendingLocations'], 'readwrite');
+        const store = transaction.objectStore('pendingLocations');
+        
+        const location = {
+            latitude: latitude,
+            longitude: longitude,
+            address: address,
+            timestamp: new Date().toISOString()
+        };
+        
+        const request = store.add(location);
+        
+        request.onsuccess = () => {
+            console.log('💾 位置数据已保存到本地待同步队列');
+            resolve(request.result);
+        };
+        
+        request.onerror = () => {
+            console.error('❌ 保存位置数据失败:', request.error);
+            reject(request.error);
+        };
+    });
+}
+
+// 从 IndexedDB 获取所有待同步的位置数据
+async function getPendingLocations() {
+    return new Promise((resolve, reject) => {
+        if (!db) {
+            resolve([]);
+            return;
+        }
+        
+        const transaction = db.transaction(['pendingLocations'], 'readonly');
+        const store = transaction.objectStore('pendingLocations');
+        const request = store.getAll();
+        
+        request.onsuccess = () => {
+            resolve(request.result);
+        };
+        
+        request.onerror = () => {
+            console.error('❌ 获取待同步位置数据失败:', request.error);
+            reject(request.error);
+        };
+    });
+}
+
+// 从 IndexedDB 删除已同步的位置数据
+async function removePendingLocation(id) {
+    return new Promise((resolve, reject) => {
+        if (!db) {
+            resolve();
+            return;
+        }
+        
+        const transaction = db.transaction(['pendingLocations'], 'readwrite');
+        const store = transaction.objectStore('pendingLocations');
+        const request = store.delete(id);
+        
+        request.onsuccess = () => {
+            console.log(`🗑️ 已删除已同步的位置数据: ${id}`);
+            resolve();
+        };
+        
+        request.onerror = () => {
+            console.error('❌ 删除位置数据失败:', request.error);
+            reject(request.error);
+        };
+    });
+}
+
+// 同步所有待发送的位置数据
+async function syncPendingLocations() {
+    try {
+        const pendingLocations = await getPendingLocations();
+        
+        if (pendingLocations.length === 0) {
+            console.log('📭 没有待同步的位置数据');
+            return;
+        }
+        
+        console.log(`📤 正在同步 ${pendingLocations.length} 个待同步的位置数据`);
+        
+        for (const location of pendingLocations) {
+            try {
+                await sendLocationToServerDirect(
+                    location.latitude,
+                    location.longitude,
+                    location.address
+                );
+                await removePendingLocation(location.id);
+                console.log('✅ 位置数据同步成功:', location.id);
+            } catch (error) {
+                console.error('❌ 位置数据同步失败，保留在待同步队列:', error);
+            }
+        }
+    } catch (error) {
+        console.error('❌ 同步待发送位置数据失败:', error);
+    }
+}
+
+// 直接发送位置到服务器（不经过本地存储）
+async function sendLocationToServerDirect(latitude, longitude, address) {
     console.log(`准备发送位置到服务器: 纬度 ${latitude}, 经度 ${longitude}`);
     
+    const response = await fetch(`${API_BASE_URL}/api/locations`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+            latitude: latitude,
+            longitude: longitude,
+            address: address
+        })
+    });
+
+    if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+    }
+
+    const result = await response.json();
+    console.log('✅ 位置信息已成功发送到服务器:', result);
+    return result;
+}
+
+// 发送位置信息到后端服务器（支持离线存储）
+async function sendLocationToServer(latitude, longitude, address) {
     try {
-        const response = await fetch(`${API_BASE_URL}/api/locations`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                latitude: latitude,
-                longitude: longitude,
-                address: address
-            })
-        });
-
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-
-        const result = await response.json();
-        console.log('✅ 位置信息已成功发送到服务器:', result);
-        return result;
+        // 先尝试直接发送
+        return await sendLocationToServerDirect(latitude, longitude, address);
     } catch (error) {
-        console.error('❌ 发送位置信息到服务器失败:', error);
-        throw error;
+        console.error('❌ 直接发送失败，尝试保存到本地待同步队列:', error);
+        
+        // 发送失败时，保存到本地待同步队列
+        try {
+            await savePendingLocation(latitude, longitude, address);
+            
+            // 注册后台同步
+            if ('serviceWorker' in navigator && 'SyncManager' in window) {
+                const registration = await navigator.serviceWorker.ready;
+                await registration.sync.register('sync-location');
+                console.log('🔄 已注册后台同步');
+            }
+            
+            return {
+                success: true,
+                message: '位置数据已保存到本地，将在网络恢复后同步',
+                offline: true
+            };
+        } catch (saveError) {
+            console.error('❌ 保存到本地待同步队列失败:', saveError);
+            throw saveError;
+        }
     }
 }
 
@@ -318,7 +534,7 @@ async function sendCurrentLocationToServer() {
 
 // 启动定时发送位置功能
 function startLocationInterval() {
-    console.log(`🚀 启动定时发送位置功能，间隔: ${LOCATION_INTERVAL / 1000} 秒`);
+    console.log(`🚀 启动定时发送位置功能，默认间隔: ${LOCATION_INTERVAL / 1000} 秒`);
     
     // 立即执行一次获取并发送位置
     console.log('⏰ 立即执行第一次位置获取和发送...');
@@ -329,13 +545,34 @@ function startLocationInterval() {
         clearInterval(locationIntervalId);
     }
     
-    // 设置定时任务，每分钟执行一次
-    locationIntervalId = setInterval(() => {
-        console.log(`⏰ 定时任务触发 (${new Date().toLocaleString()})：准备获取并发送位置`);
-        getCurrentLocation();
-    }, LOCATION_INTERVAL);
+    // 启动定时器
+    runLocationInterval();
     
-    console.log(`✅ 定时任务已设置，ID: ${locationIntervalId}`);
+    console.log(`✅ 定时任务已启动`);
+}
+
+// 运行位置上报定时器
+function runLocationInterval() {
+    // 计算当前应该使用的间隔
+    const interval = isPageVisible ? LOCATION_INTERVAL : BACKGROUND_INTERVAL;
+    
+    console.log(`⏱️ 设置下一次位置获取，间隔: ${interval / 1000} 秒，页面可见性: ${isPageVisible ? '可见' : '不可见'}`);
+    
+    // 清除现有的定时器
+    if (locationIntervalId) {
+        clearTimeout(locationIntervalId);
+    }
+    
+    // 设置新的定时器
+    locationIntervalId = setTimeout(() => {
+        console.log(`⏰ 定时器触发 (${new Date().toLocaleString()})：准备获取并发送位置`);
+        
+        // 获取并发送位置
+        getCurrentLocation();
+        
+        // 继续下一次循环
+        runLocationInterval();
+    }, interval);
 }
 
 // 获取今天的轨迹数据
