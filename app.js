@@ -2,21 +2,40 @@
 let map;
 let marker;
 let currentTheme = 'light';
+let currentLocation = null;
+let locationIntervalId = null;
+let trackPolyline = null;
+let trackMarkers = [];
+let isTrackVisible = false;
 
 // 默认坐标（北京天安门）
 const DEFAULT_LATITUDE = 39.9042;
 const DEFAULT_LONGITUDE = 116.4074;
 const DEFAULT_LOCATION_NAME = '北京天安门';
 
+// 后端 API 配置
+const API_BASE_URL = 'http://localhost:3000';
+const LOCATION_INTERVAL = 60000;
+
 // 初始化函数
 document.addEventListener('DOMContentLoaded', () => {
+    console.log('📱 页面加载完成，开始初始化...');
+    
     initMap();
     initTheme();
-    getCurrentLocation();
     
     // 绑定按钮事件
-    document.getElementById('refresh-btn').addEventListener('click', getCurrentLocation);
+    document.getElementById('refresh-btn').addEventListener('click', () => {
+        console.log('🔘 用户点击了刷新定位按钮');
+        getCurrentLocation();
+    });
     document.getElementById('theme-toggle').addEventListener('click', toggleTheme);
+    document.getElementById('track-btn').addEventListener('click', toggleTrack);
+    
+    // 启动定时发送位置（会立即执行一次获取和发送）
+    startLocationInterval();
+    
+    console.log('✅ 初始化完成');
 });
 
 // 初始化地图
@@ -94,11 +113,13 @@ function setDefaultLocation() {
     addressElement.textContent = `${DEFAULT_LOCATION_NAME}（默认位置）`;
 }
 
-// 获取当前位置
+// 获取当前位置并发送到服务器
 function getCurrentLocation() {
     const addressElement = document.getElementById('address');
     const coordinatesElement = document.getElementById('coordinates');
     const refreshBtn = document.getElementById('refresh-btn');
+    
+    console.log('开始获取当前位置...');
     
     // 更新按钮状态
     refreshBtn.textContent = '正在获取位置...';
@@ -106,7 +127,9 @@ function getCurrentLocation() {
     
     // 检查浏览器是否支持地理定位
     if (!navigator.geolocation) {
-        addressElement.textContent = '您的浏览器不支持地理定位，已切换到默认位置';
+        const errorMsg = '您的浏览器不支持地理定位';
+        console.error(errorMsg);
+        addressElement.textContent = errorMsg + '，已切换到默认位置';
         coordinatesElement.textContent = `纬度: ${DEFAULT_LATITUDE.toFixed(6)}, 经度: ${DEFAULT_LONGITUDE.toFixed(6)}`;
         setDefaultLocation();
         refreshBtn.textContent = '刷新定位';
@@ -116,9 +139,18 @@ function getCurrentLocation() {
     
     // 请求位置权限并获取位置
     navigator.geolocation.getCurrentPosition(
-        (position) => {
+        async (position) => {
             const latitude = position.coords.latitude;
             const longitude = position.coords.longitude;
+            
+            console.log(`成功获取位置: 纬度 ${latitude}, 经度 ${longitude}`);
+            
+            // 保存当前位置到全局变量
+            currentLocation = {
+                latitude: latitude,
+                longitude: longitude,
+                address: null
+            };
             
             // 更新坐标显示
             coordinatesElement.textContent = `纬度: ${latitude.toFixed(6)}, 经度: ${longitude.toFixed(6)}`;
@@ -127,7 +159,22 @@ function getCurrentLocation() {
             updateMap(latitude, longitude);
             
             // 逆地理编码获取地址
-            reverseGeocode(latitude, longitude);
+            try {
+                const address = await reverseGeocode(latitude, longitude);
+                currentLocation.address = address;
+                console.log(`获取地址成功: ${address}`);
+                
+                // 发送位置到服务器
+                await sendCurrentLocationToServer();
+            } catch (error) {
+                console.error('获取地址或发送位置失败:', error);
+                // 即使获取地址失败，也尝试发送经纬度
+                try {
+                    await sendCurrentLocationToServer();
+                } catch (sendError) {
+                    console.error('发送位置失败:', sendError);
+                }
+            }
             
             // 恢复按钮状态
             refreshBtn.textContent = '刷新定位';
@@ -139,12 +186,15 @@ function getCurrentLocation() {
             switch (error.code) {
                 case error.PERMISSION_DENIED:
                     errorMessage = '您拒绝了位置权限请求，已切换到默认位置';
+                    console.error('位置权限被拒绝');
                     break;
                 case error.POSITION_UNAVAILABLE:
                     errorMessage = '位置信息不可用，已切换到默认位置';
+                    console.error('位置信息不可用');
                     break;
                 case error.TIMEOUT:
                     errorMessage = '定位超时，请检查网络或手动点击重试，已切换到默认位置';
+                    console.error('定位超时');
                     break;
             }
             
@@ -183,33 +233,254 @@ function updateMap(latitude, longitude) {
     marker.bindPopup(`当前位置<br>纬度: ${latitude.toFixed(6)}<br>经度: ${longitude.toFixed(6)}`);
 }
 
-// 逆地理编码（经纬度转地址）
+// 逆地理编码（经纬度转地址）- 返回 Promise
 function reverseGeocode(latitude, longitude) {
     const addressElement = document.getElementById('address');
     
     // 使用 OpenStreetMap 的 Nominatim 服务进行逆地理编码
     const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&zoom=18&addressdetails=1`;
     
-    fetch(url, {
-        headers: {
-            'User-Agent': 'SimpleLocationApp/1.0'
-        }
-    })
-    .then(response => {
+    return new Promise((resolve, reject) => {
+        fetch(url, {
+            headers: {
+                'User-Agent': 'SimpleLocationApp/1.0'
+            }
+        })
+        .then(response => {
+            if (!response.ok) {
+                throw new Error('Network response was not ok');
+            }
+            return response.json();
+        })
+        .then(data => {
+            if (data.display_name) {
+                addressElement.textContent = data.display_name;
+                resolve(data.display_name);
+            } else {
+                const errorMsg = '无法获取地址信息';
+                addressElement.textContent = errorMsg;
+                reject(new Error(errorMsg));
+            }
+        })
+        .catch(error => {
+            console.error('逆地理编码错误:', error);
+            addressElement.textContent = '获取地址时出错，请稍后重试';
+            reject(error);
+        });
+    });
+}
+
+// 发送位置信息到后端服务器
+async function sendLocationToServer(latitude, longitude, address) {
+    console.log(`准备发送位置到服务器: 纬度 ${latitude}, 经度 ${longitude}`);
+    
+    try {
+        const response = await fetch(`${API_BASE_URL}/api/locations`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                latitude: latitude,
+                longitude: longitude,
+                address: address
+            })
+        });
+
         if (!response.ok) {
-            throw new Error('Network response was not ok');
+            throw new Error(`HTTP error! status: ${response.status}`);
         }
-        return response.json();
-    })
-    .then(data => {
-        if (data.display_name) {
-            addressElement.textContent = data.display_name;
+
+        const result = await response.json();
+        console.log('✅ 位置信息已成功发送到服务器:', result);
+        return result;
+    } catch (error) {
+        console.error('❌ 发送位置信息到服务器失败:', error);
+        throw error;
+    }
+}
+
+// 发送当前位置（从全局变量）到服务器
+async function sendCurrentLocationToServer() {
+    if (!currentLocation) {
+        console.warn('没有当前位置信息，无法发送');
+        return null;
+    }
+    
+    console.log(`发送当前位置: 纬度 ${currentLocation.latitude}, 经度 ${currentLocation.longitude}`);
+    
+    return sendLocationToServer(
+        currentLocation.latitude,
+        currentLocation.longitude,
+        currentLocation.address
+    );
+}
+
+// 启动定时发送位置功能
+function startLocationInterval() {
+    console.log(`🚀 启动定时发送位置功能，间隔: ${LOCATION_INTERVAL / 1000} 秒`);
+    
+    // 立即执行一次获取并发送位置
+    console.log('⏰ 立即执行第一次位置获取和发送...');
+    getCurrentLocation();
+    
+    // 如果已经有定时任务，先清除
+    if (locationIntervalId) {
+        clearInterval(locationIntervalId);
+    }
+    
+    // 设置定时任务，每分钟执行一次
+    locationIntervalId = setInterval(() => {
+        console.log(`⏰ 定时任务触发 (${new Date().toLocaleString()})：准备获取并发送位置`);
+        getCurrentLocation();
+    }, LOCATION_INTERVAL);
+    
+    console.log(`✅ 定时任务已设置，ID: ${locationIntervalId}`);
+}
+
+// 获取今天的轨迹数据
+async function getTodayTrack() {
+    try {
+        const response = await fetch(`${API_BASE_URL}/api/locations/today`);
+        
+        if (!response.ok) {
+            throw new Error(`HTTP error! status: ${response.status}`);
+        }
+        
+        const result = await response.json();
+        
+        if (result.success) {
+            console.log(`📊 获取今天轨迹成功: 共 ${result.totalRecords} 条记录，去重后 ${result.uniquePoints} 个点`);
+            return result.data;
         } else {
-            addressElement.textContent = '无法获取地址信息';
+            throw new Error(result.message);
         }
-    })
-    .catch(error => {
-        console.error('逆地理编码错误:', error);
-        addressElement.textContent = '获取地址时出错，请稍后重试';
+    } catch (error) {
+        console.error('❌ 获取今天轨迹失败:', error);
+        throw error;
+    }
+}
+
+// 在地图上绘制轨迹
+function drawTrack(trackData) {
+    clearTrack();
+    
+    if (!trackData || trackData.length === 0) {
+        console.log('⚠️ 没有轨迹数据可绘制');
+        return;
+    }
+    
+    const latlngs = trackData.map(point => [
+        parseFloat(point.latitude),
+        parseFloat(point.longitude)
+    ]);
+    
+    trackPolyline = L.polyline(latlngs, {
+        color: '#2196F3',
+        weight: 4,
+        opacity: 0.8,
+        smoothFactor: 1
+    }).addTo(map);
+    
+    const startIcon = L.divIcon({
+        className: 'start-marker',
+        iconSize: [20, 20],
+        iconAnchor: [10, 10]
+    });
+    
+    const endIcon = L.divIcon({
+        className: 'end-marker',
+        iconSize: [20, 20],
+        iconAnchor: [10, 10]
+    });
+    
+    const startPoint = trackData[0];
+    const endPoint = trackData[trackData.length - 1];
+    
+    const startMarker = L.marker([
+        parseFloat(startPoint.latitude),
+        parseFloat(startPoint.longitude)
+    ], { icon: startIcon }).addTo(map);
+    
+    startMarker.bindPopup(`<strong>起点</strong><br>时间: ${formatTime(startPoint.created_at)}<br>${startPoint.address || '未知地址'}`);
+    trackMarkers.push(startMarker);
+    
+    if (trackData.length > 1) {
+        const endMarker = L.marker([
+            parseFloat(endPoint.latitude),
+            parseFloat(endPoint.longitude)
+        ], { icon: endIcon }).addTo(map);
+        
+        endMarker.bindPopup(`<strong>终点</strong><br>时间: ${formatTime(endPoint.created_at)}<br>${endPoint.address || '未知地址'}`);
+        trackMarkers.push(endMarker);
+    }
+    
+    map.fitBounds(trackPolyline.getBounds(), {
+        padding: [50, 50]
+    });
+    
+    isTrackVisible = true;
+    console.log('✅ 轨迹绘制完成');
+}
+
+// 清除轨迹
+function clearTrack() {
+    if (trackPolyline) {
+        map.removeLayer(trackPolyline);
+        trackPolyline = null;
+    }
+    
+    trackMarkers.forEach(marker => {
+        map.removeLayer(marker);
+    });
+    trackMarkers = [];
+    
+    isTrackVisible = false;
+    console.log('✅ 轨迹已清除');
+}
+
+// 切换轨迹显示
+async function toggleTrack() {
+    const trackBtn = document.getElementById('track-btn');
+    
+    if (isTrackVisible) {
+        clearTrack();
+        trackBtn.textContent = '显示今天轨迹';
+    } else {
+        try {
+            trackBtn.textContent = '正在加载轨迹...';
+            trackBtn.disabled = true;
+            
+            const trackData = await getTodayTrack();
+            
+            if (trackData.length === 0) {
+                alert('今天还没有轨迹数据');
+                trackBtn.textContent = '显示今天轨迹';
+                trackBtn.disabled = false;
+                return;
+            }
+            
+            drawTrack(trackData);
+            trackBtn.textContent = '隐藏轨迹';
+            trackBtn.disabled = false;
+        } catch (error) {
+            console.error('切换轨迹显示失败:', error);
+            alert('加载轨迹失败，请稍后重试');
+            trackBtn.textContent = '显示今天轨迹';
+            trackBtn.disabled = false;
+        }
+    }
+}
+
+// 格式化时间
+function formatTime(timestamp) {
+    const date = new Date(timestamp);
+    return date.toLocaleString('zh-CN', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
     });
 }
