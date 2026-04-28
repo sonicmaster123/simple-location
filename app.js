@@ -2,6 +2,8 @@
 let map;
 let marker;
 let currentTheme = 'light';
+let currentLocation = null;
+let locationIntervalId = null;
 
 // 默认坐标（北京天安门）
 const DEFAULT_LATITUDE = 39.9042;
@@ -14,16 +16,22 @@ const LOCATION_INTERVAL = 60000;
 
 // 初始化函数
 document.addEventListener('DOMContentLoaded', () => {
+    console.log('📱 页面加载完成，开始初始化...');
+    
     initMap();
     initTheme();
-    getCurrentLocation();
     
     // 绑定按钮事件
-    document.getElementById('refresh-btn').addEventListener('click', getCurrentLocation);
+    document.getElementById('refresh-btn').addEventListener('click', () => {
+        console.log('🔘 用户点击了刷新定位按钮');
+        getCurrentLocation();
+    });
     document.getElementById('theme-toggle').addEventListener('click', toggleTheme);
     
-    // 启动定时发送位置
+    // 启动定时发送位置（会立即执行一次获取和发送）
     startLocationInterval();
+    
+    console.log('✅ 初始化完成');
 });
 
 // 初始化地图
@@ -101,11 +109,13 @@ function setDefaultLocation() {
     addressElement.textContent = `${DEFAULT_LOCATION_NAME}（默认位置）`;
 }
 
-// 获取当前位置
+// 获取当前位置并发送到服务器
 function getCurrentLocation() {
     const addressElement = document.getElementById('address');
     const coordinatesElement = document.getElementById('coordinates');
     const refreshBtn = document.getElementById('refresh-btn');
+    
+    console.log('开始获取当前位置...');
     
     // 更新按钮状态
     refreshBtn.textContent = '正在获取位置...';
@@ -113,7 +123,9 @@ function getCurrentLocation() {
     
     // 检查浏览器是否支持地理定位
     if (!navigator.geolocation) {
-        addressElement.textContent = '您的浏览器不支持地理定位，已切换到默认位置';
+        const errorMsg = '您的浏览器不支持地理定位';
+        console.error(errorMsg);
+        addressElement.textContent = errorMsg + '，已切换到默认位置';
         coordinatesElement.textContent = `纬度: ${DEFAULT_LATITUDE.toFixed(6)}, 经度: ${DEFAULT_LONGITUDE.toFixed(6)}`;
         setDefaultLocation();
         refreshBtn.textContent = '刷新定位';
@@ -123,9 +135,18 @@ function getCurrentLocation() {
     
     // 请求位置权限并获取位置
     navigator.geolocation.getCurrentPosition(
-        (position) => {
+        async (position) => {
             const latitude = position.coords.latitude;
             const longitude = position.coords.longitude;
+            
+            console.log(`成功获取位置: 纬度 ${latitude}, 经度 ${longitude}`);
+            
+            // 保存当前位置到全局变量
+            currentLocation = {
+                latitude: latitude,
+                longitude: longitude,
+                address: null
+            };
             
             // 更新坐标显示
             coordinatesElement.textContent = `纬度: ${latitude.toFixed(6)}, 经度: ${longitude.toFixed(6)}`;
@@ -134,7 +155,22 @@ function getCurrentLocation() {
             updateMap(latitude, longitude);
             
             // 逆地理编码获取地址
-            reverseGeocode(latitude, longitude);
+            try {
+                const address = await reverseGeocode(latitude, longitude);
+                currentLocation.address = address;
+                console.log(`获取地址成功: ${address}`);
+                
+                // 发送位置到服务器
+                await sendCurrentLocationToServer();
+            } catch (error) {
+                console.error('获取地址或发送位置失败:', error);
+                // 即使获取地址失败，也尝试发送经纬度
+                try {
+                    await sendCurrentLocationToServer();
+                } catch (sendError) {
+                    console.error('发送位置失败:', sendError);
+                }
+            }
             
             // 恢复按钮状态
             refreshBtn.textContent = '刷新定位';
@@ -146,12 +182,15 @@ function getCurrentLocation() {
             switch (error.code) {
                 case error.PERMISSION_DENIED:
                     errorMessage = '您拒绝了位置权限请求，已切换到默认位置';
+                    console.error('位置权限被拒绝');
                     break;
                 case error.POSITION_UNAVAILABLE:
                     errorMessage = '位置信息不可用，已切换到默认位置';
+                    console.error('位置信息不可用');
                     break;
                 case error.TIMEOUT:
                     errorMessage = '定位超时，请检查网络或手动点击重试，已切换到默认位置';
+                    console.error('定位超时');
                     break;
             }
             
@@ -190,39 +229,47 @@ function updateMap(latitude, longitude) {
     marker.bindPopup(`当前位置<br>纬度: ${latitude.toFixed(6)}<br>经度: ${longitude.toFixed(6)}`);
 }
 
-// 逆地理编码（经纬度转地址）
+// 逆地理编码（经纬度转地址）- 返回 Promise
 function reverseGeocode(latitude, longitude) {
     const addressElement = document.getElementById('address');
     
     // 使用 OpenStreetMap 的 Nominatim 服务进行逆地理编码
     const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&zoom=18&addressdetails=1`;
     
-    fetch(url, {
-        headers: {
-            'User-Agent': 'SimpleLocationApp/1.0'
-        }
-    })
-    .then(response => {
-        if (!response.ok) {
-            throw new Error('Network response was not ok');
-        }
-        return response.json();
-    })
-    .then(data => {
-        if (data.display_name) {
-            addressElement.textContent = data.display_name;
-        } else {
-            addressElement.textContent = '无法获取地址信息';
-        }
-    })
-    .catch(error => {
-        console.error('逆地理编码错误:', error);
-        addressElement.textContent = '获取地址时出错，请稍后重试';
+    return new Promise((resolve, reject) => {
+        fetch(url, {
+            headers: {
+                'User-Agent': 'SimpleLocationApp/1.0'
+            }
+        })
+        .then(response => {
+            if (!response.ok) {
+                throw new Error('Network response was not ok');
+            }
+            return response.json();
+        })
+        .then(data => {
+            if (data.display_name) {
+                addressElement.textContent = data.display_name;
+                resolve(data.display_name);
+            } else {
+                const errorMsg = '无法获取地址信息';
+                addressElement.textContent = errorMsg;
+                reject(new Error(errorMsg));
+            }
+        })
+        .catch(error => {
+            console.error('逆地理编码错误:', error);
+            addressElement.textContent = '获取地址时出错，请稍后重试';
+            reject(error);
+        });
     });
 }
 
 // 发送位置信息到后端服务器
 async function sendLocationToServer(latitude, longitude, address) {
+    console.log(`准备发送位置到服务器: 纬度 ${latitude}, 经度 ${longitude}`);
+    
     try {
         const response = await fetch(`${API_BASE_URL}/api/locations`, {
             method: 'POST',
@@ -241,89 +288,48 @@ async function sendLocationToServer(latitude, longitude, address) {
         }
 
         const result = await response.json();
-        console.log('位置信息已发送到服务器:', result);
+        console.log('✅ 位置信息已成功发送到服务器:', result);
         return result;
     } catch (error) {
-        console.error('发送位置信息到服务器失败:', error);
+        console.error('❌ 发送位置信息到服务器失败:', error);
         throw error;
     }
 }
 
-// 启动定时发送位置功能
-function startLocationInterval() {
-    console.log(`启动定时发送位置功能，间隔: ${LOCATION_INTERVAL / 1000} 秒`);
-    
-    // 立即发送一次（如果已经获取了位置）
-    const coordinatesElement = document.getElementById('coordinates');
-    if (coordinatesElement.textContent !== '正在获取坐标...' && 
-        !coordinatesElement.textContent.includes(DEFAULT_LATITUDE.toFixed(6))) {
-        // 这里可以添加逻辑来发送已有的位置
+// 发送当前位置（从全局变量）到服务器
+async function sendCurrentLocationToServer() {
+    if (!currentLocation) {
+        console.warn('没有当前位置信息，无法发送');
+        return null;
     }
     
-    // 设置定时任务
-    setInterval(() => {
-        console.log('定时任务：准备获取并发送位置');
-        getCurrentLocationAndSend();
-    }, LOCATION_INTERVAL);
-}
-
-// 获取当前位置并发送到服务器
-function getCurrentLocationAndSend() {
-    // 检查浏览器是否支持地理定位
-    if (!navigator.geolocation) {
-        console.error('浏览器不支持地理定位');
-        return;
-    }
+    console.log(`发送当前位置: 纬度 ${currentLocation.latitude}, 经度 ${currentLocation.longitude}`);
     
-    // 请求位置权限并获取位置
-    navigator.geolocation.getCurrentPosition(
-        async (position) => {
-            const latitude = position.coords.latitude;
-            const longitude = position.coords.longitude;
-            
-            console.log(`定时获取位置成功: 纬度 ${latitude}, 经度 ${longitude}`);
-            
-            try {
-                // 先获取地址
-                const address = await getAddressFromCoordinates(latitude, longitude);
-                
-                // 发送位置到服务器
-                await sendLocationToServer(latitude, longitude, address);
-                console.log('定时任务：位置信息已成功发送');
-            } catch (error) {
-                console.error('定时任务：发送位置失败:', error);
-            }
-        },
-        (error) => {
-            console.error('定时任务：获取位置失败:', error);
-        },
-        {
-            enableHighAccuracy: true,
-            timeout: 10000,
-            maximumAge: 0
-        }
+    return sendLocationToServer(
+        currentLocation.latitude,
+        currentLocation.longitude,
+        currentLocation.address
     );
 }
 
-// 根据坐标获取地址（用于定时任务）
-async function getAddressFromCoordinates(latitude, longitude) {
-    try {
-        const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&zoom=18&addressdetails=1`;
-        
-        const response = await fetch(url, {
-            headers: {
-                'User-Agent': 'SimpleLocationApp/1.0'
-            }
-        });
-        
-        if (!response.ok) {
-            throw new Error('Network response was not ok');
-        }
-        
-        const data = await response.json();
-        return data.display_name || null;
-    } catch (error) {
-        console.error('获取地址时出错:', error);
-        return null;
+// 启动定时发送位置功能
+function startLocationInterval() {
+    console.log(`🚀 启动定时发送位置功能，间隔: ${LOCATION_INTERVAL / 1000} 秒`);
+    
+    // 立即执行一次获取并发送位置
+    console.log('⏰ 立即执行第一次位置获取和发送...');
+    getCurrentLocation();
+    
+    // 如果已经有定时任务，先清除
+    if (locationIntervalId) {
+        clearInterval(locationIntervalId);
     }
+    
+    // 设置定时任务，每分钟执行一次
+    locationIntervalId = setInterval(() => {
+        console.log(`⏰ 定时任务触发 (${new Date().toLocaleString()})：准备获取并发送位置`);
+        getCurrentLocation();
+    }, LOCATION_INTERVAL);
+    
+    console.log(`✅ 定时任务已设置，ID: ${locationIntervalId}`);
 }
